@@ -6,10 +6,10 @@ kind: service
 requires: [storage]
 
 # Things it reads, accepted by the admin at deployment (AUTH-DESIGN §2.6): one
-# read grant per Thing or room listed in the config's `series`, for instance
-# grants:
-#   - thing:urn:eria:gateway:tic:read
-#   - room:salon:read
+# read grant per Thing (or room) of the config's `series`.
+grants:
+  - thing:urn:eria:gateway:tic:read # Linky: index, apparent power, intensity
+  - thing:urn:eria:service:weather:1:read # outdoor weather
 
 exec:
   args: ["--config-path", "{config}"]
@@ -22,5 +22,18 @@ config: |
   location: Europe/Paris
   heartbeat: 15m
   keepRawDays: 730
-  remoteThings: []
-  series: []
+  remoteThings:
+    - mdns: eria:gateway:tic
+      tags: [tic]
+      onConnect: background
+    - mdns: eria:service:weather:1
+      tags: [weather]
+      onConnect: background
+  series:
+    - {thing: tic, property: indexBase, kind: counter, deadband: 10}
+    - {thing: tic, property: papp, deadband: 50}
+    - {thing: tic, property: iinst, deadband: 1}
+    - {thing: weather, property: temperature, deadband: 0.1}
+    - {thing: weather, property: humidity, deadband: 1}
+    - {thing: weather, property: pressure, deadband: 0.5}
+    - {thing: weather, property: windStrength, deadband: 1}
