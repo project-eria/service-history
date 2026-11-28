@@ -39,6 +39,7 @@ type SeriesConfig struct {
 
 const (
 	flushEvery       = 5 * time.Second
+	catchUpEvery     = time.Minute
 	rollupEvery      = 5 * time.Minute
 	defaultMaxPoints = 500
 	maxMaxPoints     = 2000
@@ -98,6 +99,11 @@ func main() {
 		gocron.NewTask(rec.heartbeat),
 		gocron.WithTags("heartbeat", "main"),
 		gocron.WithStartAt(gocron.WithStartImmediately()),
+	)
+	scheduler.NewJob(
+		gocron.DurationJob(catchUpEvery),
+		gocron.NewTask(rec.catchUp),
+		gocron.WithTags("catchUp", "main"),
 	)
 	scheduler.NewJob(
 		gocron.DurationJob(rollupEvery),

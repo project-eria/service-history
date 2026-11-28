@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	eriaconsumer "github.com/project-eria/eria-core/consumer"
 )
 
 func TestHistory(t *testing.T) {
@@ -170,5 +173,50 @@ func TestLocalDays(t *testing.T) {
 		if p.T != at(i+1, 0, 0) || p.N != 2 || p.Last != float64((i+1)*10+5) {
 			t.Fatalf("day %d: %+v", i+1, p)
 		}
+	}
+}
+
+// fakeProperty fails until it has a value.
+type fakeProperty struct {
+	value interface{}
+	reads int
+}
+
+func (p *fakeProperty) Value() (interface{}, error) {
+	p.reads++
+	if p.value == nil {
+		return nil, errors.New("denied")
+	}
+	return p.value, nil
+}
+func (p *fakeProperty) Observe(eriaconsumer.PropertyObserver) (uint16, error) { return 0, nil }
+func (p *fakeProperty) UnObserve(uint16) error                                { return nil }
+
+func TestCatchUp(t *testing.T) {
+	st, err := openStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	property := &fakeProperty{}
+	r := newRecorder(st, []SeriesConfig{{Thing: "tic", Property: "papp"}})
+	r.tracks[0].property = property // as once connected
+
+	// Not readable yet: asked again at each catch-up, nothing recorded
+	r.catchUp()
+	r.catchUp()
+	if property.reads != 2 || len(st.pending) != 0 {
+		t.Fatalf("waiting: %d reads, %d samples", property.reads, len(st.pending))
+	}
+	// Readable: recorded at the next catch-up, then left to the heartbeat
+	property.value = 1200.0
+	r.catchUp()
+	r.catchUp()
+	if property.reads != 3 || len(st.pending) != 1 {
+		t.Fatalf("caught up: %d reads, %d samples", property.reads, len(st.pending))
+	}
+	r.heartbeat()
+	if property.reads != 4 || len(st.pending) != 2 {
+		t.Fatalf("heartbeat: %d reads, %d samples", property.reads, len(st.pending))
 	}
 }

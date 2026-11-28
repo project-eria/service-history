@@ -23,6 +23,7 @@ type track struct {
 // change (WebSocket observation), and every value at each heartbeat.
 type recorder struct {
 	st     *store
+	pass   sync.Mutex // one reading pass at a time (heartbeat, catchUp)
 	mu     sync.Mutex // guards last/seen: observations come from several goroutines
 	tracks []*track
 }
@@ -35,24 +36,41 @@ func newRecorder(st *store, series []SeriesConfig) *recorder {
 	return r
 }
 
-// heartbeat connects the series whose Thing has shown up, then reads and records
-// every property. It dates the silences (a Thing that stops answering leaves a
-// gap) and covers the properties that can't be observed.
+// heartbeat reads and records every property. It dates the silences (a Thing
+// that stops answering leaves a gap) and covers the properties that can't be
+// observed.
 // ponytail: after a Thing changes address, eria-core keeps its observations on
 // the old one, so only the heartbeat records it until the app restarts.
-func (r *recorder) heartbeat() {
+func (r *recorder) heartbeat() { r.read(false) }
+
+// catchUp does the same for the series that never gave a value: a Thing that
+// was away at the start, or not readable yet, is recorded within a minute of
+// its return, not at the next heartbeat.
+func (r *recorder) catchUp() { r.read(true) }
+
+func (r *recorder) read(waitingOnly bool) {
+	r.pass.Lock()
+	defer r.pass.Unlock()
 	for _, t := range r.tracks {
-		log := zlog.With().Str("thing", t.config.Thing).Str("property", t.config.Property).Logger()
+		if waitingOnly && r.hasValue(t) {
+			continue
+		}
 		if t.property == nil && !r.connect(t) {
 			continue
 		}
 		value, err := t.property.Value()
 		if err != nil {
-			log.Warn().Err(err).Msg("[main:heartbeat] can't read the property")
+			zlog.Warn().Err(err).Str("thing", t.config.Thing).Str("property", t.config.Property).Msg("[main:read] can't read the property")
 			continue
 		}
 		r.record(t, value, true)
 	}
+}
+
+func (r *recorder) hasValue(t *track) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return t.seen
 }
 
 // connect finds the Thing of a series and observes its property; false while

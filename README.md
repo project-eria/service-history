@@ -13,6 +13,8 @@ Chaque entrée de `series` désigne une propriété d'un Thing de `remoteThings`
 - toutes les `heartbeat` (15 min par défaut), chaque propriété est lue et enregistrée,
   changée ou non : un Thing qui ne répond plus laisse un trou visible, et une propriété non
   observable est quand même suivie ;
+- une série qui n'a encore donné aucune valeur (Thing absent au démarrage, droits pas encore
+  posés) est réessayée chaque minute ;
 - un booléen est enregistré 1/0.
 
 Deux natures (`kind`) :
