@@ -1,0 +1,24 @@
+host: 127.0.0.1 # thing host (default to all IPs)
+port: 8105 # thing port (default 80)
+location: <timezone e.g. Europe/Paris>
+
+# Things to record, each with a tag used below
+remoteThings:
+  - url: http://<host>:<port>/<thing ref>
+    tags: [salon]
+    onConnect: background # the history starts even if a Thing is away
+  - mdns: <TD id without "urn:">
+    tags: [linky]
+    onConnect: background
+
+heartbeat: 15m # every property is read and recorded at this interval, changed or not
+keepRawDays: 730 # raw samples older than this are deleted, hourly summaries stay (0: keep all)
+
+series:
+  - thing: salon # tag of a remoteThings entry
+    property: temperature
+    kind: gauge # gauge (default): min/max/avg; counter: an index, charts show the consumption
+    deadband: 0.1 # a change smaller than this is not recorded
+  - thing: linky
+    property: <energy index property>
+    kind: counter

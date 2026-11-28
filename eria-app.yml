@@ -1,0 +1,26 @@
+# ERIA package description (orchestrator catalog, eria-coordinator DESIGN §12.3)
+name: service-history
+title: Historique
+description: Historique des valeurs numériques de la maison (températures, eau, électricité), pour les graphiques et l'analyse
+kind: service
+requires: [storage]
+
+# Things it reads, accepted by the admin at deployment (AUTH-DESIGN §2.6): one
+# read grant per Thing or room listed in the config's `series`, for instance
+# grants:
+#   - thing:urn:eria:gateway:tic:read
+#   - room:salon:read
+
+exec:
+  args: ["--config-path", "{config}"]
+  env: ["ERIA_DATA_PATH={data}/history.db"]
+  health: { url: "http://127.0.0.1:{port}/eria", grace: 20s, interval: 10s }
+
+config: |
+  host: 0.0.0.0
+  port: 8105
+  location: Europe/Paris
+  heartbeat: 15m
+  keepRawDays: 730
+  remoteThings: []
+  series: []

@@ -1,0 +1,12 @@
+# Test binary, build with `go test -c`
+*.test
+
+# various
+dist/*
+config.yml
+
+# app binary and its database
+/service-history
+*.db
+*.db-shm
+*.db-wal
