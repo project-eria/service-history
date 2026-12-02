@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"github.com/project-eria/go-wot/producer"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -87,13 +89,28 @@ func TestHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := runQuery(st, q, end, time.UTC)
+	out, err := runQuery(st, q, end, time.UTC, readAll)
 	if err != nil || len(out) != 1 || out[0].Kind != "gauge" || len(out[0].Points) != 3 {
 		t.Fatalf("query: %+v err=%v", out, err)
 	}
 	q.series[0][1] = "missing"
-	if _, err := runQuery(st, q, end, time.UTC); err == nil {
-		t.Fatal("unknown series should fail")
+	// A series refused, and one never recorded: the same answer, and the
+	// decision asked for the recorded one only
+	var asked []string
+	readable := func(se Series) bool { asked = append(asked, se.Property); return se.Property != "water" }
+	q.series = [][2]string{{"urn:eria:test:1", "temperature"}, {"urn:eria:test:1", "water"}, {"urn:eria:test:1", "missing"}}
+	out, err = runQuery(st, q, end, time.UTC, readable)
+	if err != nil || len(out) != 3 || out[0].Refused || len(out[0].Points) != 3 {
+		t.Fatalf("query: %+v err=%v", out, err)
+	}
+	refused := func(property string) SeriesHistory {
+		return SeriesHistory{Series: Series{Thing: "urn:eria:test:1", Property: property}, Refused: true}
+	}
+	if !reflect.DeepEqual(out[1], refused("water")) || !reflect.DeepEqual(out[2], refused("missing")) {
+		t.Fatalf("refused and unknown: %+v %+v", out[1], out[2])
+	}
+	if !reflect.DeepEqual(asked, []string{"temperature", "water"}) {
+		t.Fatalf("decided for %v, not for an unknown series", asked)
 	}
 }
 
@@ -218,5 +235,37 @@ func TestCatchUp(t *testing.T) {
 	r.heartbeat()
 	if property.reads != 4 || len(st.pending) != 2 {
 		t.Fatalf("heartbeat: %d reads, %d samples", property.reads, len(st.pending))
+	}
+}
+
+func readAll(Series) bool { return true }
+
+// The rules before any decision: no token checked, everything; a guarded call
+// without a caller, nothing.
+func TestReadableBy(t *testing.T) {
+	se := Series{Thing: "urn:eria:test:1", Property: "temperature"}
+	if !readableBy(producer.Caller{Unguarded: true}, false)(se) {
+		t.Error("a guard not active: everything")
+	}
+	if readableBy(producer.Caller{}, false)(se) {
+		t.Error("a guarded call without a caller: nothing")
+	}
+	if readableBy(producer.Caller{Token: "x"}, false)(se) {
+		t.Error("no guard to decide with: nothing")
+	}
+}
+
+// A readable series keeps its columns and points, even none in the range; a
+// refused one has neither.
+func TestSeriesHistoryJSON(t *testing.T) {
+	se := Series{Thing: "urn:eria:x", Property: "temperature", Kind: "gauge"}
+	columns, rows := table("gauge", nil, nil)
+	empty, _ := json.Marshal(SeriesHistory{Series: se, Columns: columns, Points: rows})
+	if string(empty) != `{"thing":"urn:eria:x","property":"temperature","kind":"gauge","columns":["t","min","max","avg"],"points":[]}` {
+		t.Errorf("readable, no point: %s", empty)
+	}
+	refused, _ := json.Marshal(SeriesHistory{Series: Series{Thing: "urn:eria:x", Property: "temperature"}, Refused: true})
+	if string(refused) != `{"thing":"urn:eria:x","property":"temperature","kind":"","refused":true}` {
+		t.Errorf("refused: %s", refused)
 	}
 }

@@ -81,7 +81,16 @@ func (r *recorder) connect(t *track) bool {
 	if !ok || remote == nil {
 		return false
 	}
-	series, err := r.st.series(remote.GetThingDescription().ID, t.config.Property, t.config.Kind)
+	// The series is filed under the id the coordinator's inventory gives
+	// this address, the one the service token is for: a Thing answering at
+	// another's address can't feed that other's history (H09)
+	id := remote.GetThingDescription().ID
+	// (with an inventory, an address outside it is not recorded either)
+	if listed, held := eria.InventoryID(remote.URL()); held && listed != id {
+		log.Error().Str("td", id).Str("inventory", listed).Msg("[main:connect] the TD names another Thing than the inventory, or none: not recorded")
+		return false
+	}
+	series, err := r.st.series(id, t.config.Property, t.config.Kind)
 	if err != nil {
 		log.Error().Err(err).Msg("[main:connect] can't register the series")
 		return false

@@ -44,6 +44,23 @@ de `keepRawDays` jours sont effacés (`0` : tout garder) ; les résumés horaire
   locale. Les regroupements d'un jour ou plus sont des jours entiers de la `location` de la
   config, de minuit à minuit, y compris les jours de changement d'heure (23 ou 25 h).
 
+## Droits (AUTH-DESIGN §2.11)
+
+- **Enregistrer** : un droit de lecture `thing:<id>:read` par Thing enregistré, déclaré dans
+  `eria-app.yml` et accepté au déploiement ; il suffit, la table des personnes du Thing n'est
+  pas consultée. Une série est rangée sous l'id que l'inventaire du coordinateur donne à
+  l'adresse lue ; si la TD lue y déclare un autre id, rien n'est enregistré.
+- **Se servir de l'historique** : la table ordinaire du Thing `urn:eria:service:history`
+  (`action/query/invoke`, `property/series/read`), réglée dans l'écran « Droits ».
+- **Voir une série** : la règle de lecture actuelle de la personne sur la propriété du Thing
+  d'origine, rejouée par service-history avec le jeton de l'appelant et la table du Thing
+  (relue toutes les 30 s, refusée sans réponse valide de `auth` depuis 5 min) ; les droits
+  d'aujourd'hui valent pour tout le passé. Une série refusée, ou jamais enregistrée, répond
+  `{thing, property, refused: true}` ; `series` ne liste que les séries lisibles et n'est pas
+  observable. Aucune série pour une app en v1, ni hors mode normal ; une garde inactive
+  (sans keyset) ne filtre rien. Les refus sont journalisés (`guard.history`) ; les appels de
+  `query`, déclarée `safe`, sont regroupés par heure dans le journal.
+
 ## Analyse
 
 Le fichier `history.db` se lit tel quel avec `sqlite3`, pandas ou DuckDB

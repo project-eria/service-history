@@ -1,9 +1,13 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/project-eria/go-wot/auth"
+	"github.com/project-eria/go-wot/auth/authz"
 	"os"
 	"time"
 
@@ -154,9 +158,12 @@ func setThing() *thing.Thing {
 	td.AddProperty(interaction.NewProperty(
 		"series",
 		"Series",
-		"Recorded properties {thing, property, kind}",
+		"Recorded properties {thing, property, kind} the caller may read",
 		seriesData,
 		interaction.PropertyReadOnly(true),
+		// Its value depends on the caller: never pushed to observers, an
+		// eria-ui-server would pass on what its own token sees (H04)
+		interaction.PropertyObservable(false),
 	))
 
 	queryInput, _ := dataSchema.NewObject()
@@ -164,25 +171,37 @@ func setThing() *thing.Thing {
 	td.AddAction(interaction.NewAction(
 		"query",
 		"Query the history",
-		"Gives the points of {series: [{thing, property}], from, to, maxPoints} (unix seconds), one {thing, property, kind, columns, points} per series",
+		"Gives the points of {series: [{thing, property}], from, to, maxPoints} (unix seconds), one {thing, property, kind, columns, points} per series; {thing, property, refused: true} for one the caller may not read",
 		interaction.ActionInput(&queryInput),
 		interaction.ActionOutput(&queryOutput),
+		interaction.ActionSafe(), // a query: its calls journaled grouped
 	))
 	return td
 }
 
 func setHandlers(t producer.ExposedThing, st *store) {
-	t.SetPropertyReadHandler("series", func(producer.ExposedThing, string, map[string]interface{}) (interface{}, error) {
-		return st.list()
+	t.SetPropertyReadCallerHandler("series", func(caller producer.Caller, _ producer.ExposedThing, _ string, _ map[string]interface{}) (interface{}, error) {
+		list, err := st.list()
+		if err != nil {
+			return nil, err
+		}
+		readable := readableBy(caller, false)
+		shown := []Series{}
+		for _, se := range list {
+			if readable(se) {
+				shown = append(shown, se)
+			}
+		}
+		return shown, nil
 	})
 
-	t.SetActionHandler("query", func(value interface{}, _ map[string]interface{}) (interface{}, error) {
+	t.SetActionCallerHandler("query", func(caller producer.Caller, value interface{}, _ map[string]interface{}) (interface{}, error) {
 		now := time.Now().Unix()
 		q, err := parseQuery(value, now)
 		if err != nil {
 			return nil, err
 		}
-		out, err := runQuery(st, q, rawFrom(now), eria.Location())
+		out, err := runQuery(st, q, rawFrom(now), eria.Location(), readableBy(caller, true))
 		if err != nil {
 			zlog.Error().Err(err).Msg("[main:query]")
 		}
@@ -195,11 +214,57 @@ type query struct {
 	from, to, maxPoints int64
 }
 
-// SeriesHistory is the answer of "query" for one series: points are rows of columns.
+// SeriesHistory is the answer of "query" for one series: points are rows of
+// columns. Refused: the caller may not read it, or nothing is recorded under
+// that name (the same answer, so that a refusal tells nothing).
 type SeriesHistory struct {
 	Series
-	Columns []string    `json:"columns"`
-	Points  [][]float64 `json:"points"`
+	Columns []string
+	Points  [][]float64
+	Refused bool
+}
+
+// MarshalJSON gives a readable series its columns and points, even none in
+// the range ("points": []), and a refused one neither.
+func (h SeriesHistory) MarshalJSON() ([]byte, error) {
+	if h.Refused {
+		return json.Marshal(struct {
+			Series
+			Refused bool `json:"refused"`
+		}{h.Series, true})
+	}
+	return json.Marshal(struct {
+		Series
+		Columns []string    `json:"columns"`
+		Points  [][]float64 `json:"points"`
+	}{h.Series, h.Columns, h.Points})
+}
+
+// readableBy tells whether caller may read a series: what the Thing it comes
+// from lets them read, decided in its place with its table (AUTH-DESIGN
+// §2.11, type 3), with the rights of today for the whole past. A guard not
+// active: no token checked, everything. A guarded call without a caller
+// (internal): nothing. An app gets no series (v1: its token is for this
+// Thing only, H01). journal: a refusal is journaled (guard.history).
+func readableBy(caller producer.Caller, journal bool) func(Series) bool {
+	g := eria.AuthGuard()
+	switch {
+	case caller.Unguarded:
+		return func(Series) bool { return true }
+	case caller.Token == "" || g == nil:
+		return func(Series) bool { return false }
+	}
+	return func(se Series) bool {
+		f := authz.Function{Kind: "property", Name: se.Property, Op: authz.Read}
+		d := g.DecideFor(caller.Token, se.Thing, f)
+		if d.Allow && d.Profile == auth.ProfileService {
+			d = authz.Decision{Step: 3, Reason: "an app gets no series", Claims: d.Claims}
+		}
+		if !d.Allow && journal {
+			g.LogDenied("guard.history", se.Thing, f, d)
+		}
+		return d.Allow
+	}
 }
 
 // parseQuery checks the input of "query" and fills the defaults (to: now,
@@ -237,12 +302,19 @@ func parseQuery(value interface{}, now int64) (query, error) {
 	return q, nil
 }
 
-func runQuery(st *store, q query, rawFrom int64, loc *time.Location) ([]SeriesHistory, error) {
+// runQuery answers a query, each series known and readable (readableBy).
+// The recorded series is looked up first: an unknown name never reaches the
+// decision, so it fetches no table and grows no cache.
+func runQuery(st *store, q query, rawFrom int64, loc *time.Location, readable func(Series) bool) ([]SeriesHistory, error) {
 	out := make([]SeriesHistory, 0, len(q.series))
 	for _, s := range q.series {
 		se, err := st.find(s[0], s[1])
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !readable(se) {
+			out = append(out, SeriesHistory{Series: Series{Thing: s[0], Property: s[1]}, Refused: true})
+			continue
+		}
 		if err != nil {
-			return nil, fmt.Errorf("unknown series %s %s", s[0], s[1])
+			return nil, err
 		}
 		points, before, err := st.history(se.ID, q.from, q.to, q.maxPoints, rawFrom, loc)
 		if err != nil {
