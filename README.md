@@ -15,13 +15,17 @@ Chaque entrée de `series` désigne une propriété d'un Thing de `remoteThings`
   observable est quand même suivie ;
 - une série qui n'a encore donné aucune valeur (Thing absent au démarrage, droits pas encore
   posés) est réessayée chaque minute ;
-- un booléen est enregistré 1/0.
+- un booléen est enregistré 1/0 ;
+- un `counter` à 0 est ignoré : c'est une passerelle qui redémarre et ne connaît pas encore
+  l'index du compteur.
 
-Deux natures (`kind`) :
+Trois natures (`kind`) :
 
 - `gauge` (défaut) — température, puissance : les graphiques reçoivent min / max / moyenne ;
 - `counter` — index d'eau ou d'énergie : les graphiques reçoivent l'index et la consommation
-  depuis le point précédent (un point manqué ne fausse rien).
+  depuis le point précédent (un point manqué ne fausse rien) ;
+- `angle` — direction du vent, en degrés : les graphiques reçoivent la moyenne circulaire
+  (celle de 350° et 10° est 0°, pas 180°), sans min ni max.
 
 Les échantillons sont écrits par lots toutes les 5 s. Toutes les 5 min, la table `hourly`
 (min, max, moyenne, dernier, par heure) est mise à jour, puis les échantillons bruts de plus
@@ -35,7 +39,8 @@ de `keepRawDays` jours sont effacés (`0` : tout garder) ; les résumés horaire
   `to` : maintenant, `maxPoints` : 500, 2000 au plus, 20 séries au plus) → par série
   `{thing, property, kind, columns, points}` :
   - `gauge` : `columns: [t, min, max, avg]` ;
-  - `counter` : `columns: [t, last, delta]`.
+  - `counter` : `columns: [t, last, delta]` ;
+  - `angle` : `columns: [t, avg]`.
 
   La résolution suit la plage : échantillons bruts regroupés pour une plage courte, table
   horaire au-delà (ou quand le brut a été effacé).

@@ -10,6 +10,8 @@ requires: [storage]
 grants:
   - thing:urn:eria:gateway:tic:read # Linky: index, apparent power, intensity
   - thing:urn:eria:service:weather:1:read # outdoor weather
+  - thing:urn:eria:gateway:knx:eauFroide:read # cold water meter
+  - thing:urn:eria:gateway:knx:eauChaude:read # hot water meter
 
 exec:
   args: ["--config-path", "{config}"]
@@ -29,6 +31,12 @@ config: |
     - mdns: eria:service:weather:1
       tags: [weather]
       onConnect: background
+    - mdns: eria:gateway:knx:eauFroide
+      tags: [eauFroide]
+      onConnect: background
+    - mdns: eria:gateway:knx:eauChaude
+      tags: [eauChaude]
+      onConnect: background
   series:
     - {thing: tic, property: indexBase, kind: counter, deadband: 10}
     - {thing: tic, property: papp, deadband: 50}
@@ -37,3 +45,7 @@ config: |
     - {thing: weather, property: humidity, deadband: 1}
     - {thing: weather, property: pressure, deadband: 0.5}
     - {thing: weather, property: windStrength, deadband: 1}
+    - {thing: weather, property: windAngle, kind: angle, deadband: 5}
+    - {thing: weather, property: uvIndex, deadband: 0.1}
+    - {thing: eauFroide, property: liters, kind: counter}
+    - {thing: eauChaude, property: liters, kind: counter}

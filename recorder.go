@@ -116,6 +116,11 @@ func (r *recorder) record(t *track, value interface{}, force bool) {
 		zlog.Warn().Str("thing", t.config.Thing).Str("property", t.config.Property).Interface("value", value).Msg("[main:record] not a number, ignored")
 		return
 	}
+	// A gateway that restarts gives 0 until its meter answers: recorded, the
+	// next value would count the whole index as consumption.
+	if t.config.Kind == "counter" && v == 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !force && t.seen && !changed(t.last, v, t.config.Deadband) {

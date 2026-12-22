@@ -17,7 +17,7 @@ keepRawDays: 730 # raw samples older than this are deleted, hourly summaries sta
 series:
   - thing: salon # tag of a remoteThings entry
     property: temperature
-    kind: gauge # gauge (default): min/max/avg; counter: an index, charts show the consumption
+    kind: gauge # gauge (default): min/max/avg; counter: an index, charts show the consumption; angle: a direction in degrees, circular mean
     deadband: 0.1 # a change smaller than this is not recorded
   - thing: linky
     property: <energy index property>

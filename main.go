@@ -35,7 +35,8 @@ type SeriesConfig struct {
 	Thing    string `yaml:"thing" required:"true"` // tag of a remoteThings entry
 	Property string `yaml:"property" required:"true"`
 	// Kind: "gauge" (temperature, power: charts show min/max/avg) or "counter"
-	// (water or energy index: charts show the consumption between two points)
+	// (water or energy index: charts show the consumption between two points) or
+	// "angle" (wind direction, degrees: charts show the circular mean)
 	Kind string `yaml:"kind" default:"gauge"`
 	// Deadband: a change smaller than this is not recorded
 	Deadband float64 `yaml:"deadband"`
@@ -68,8 +69,8 @@ func main() {
 		zlog.Fatal().Str("heartbeat", config.Heartbeat).Msg("[main] invalid heartbeat duration")
 	}
 	for _, s := range config.Series {
-		if s.Kind != "gauge" && s.Kind != "counter" {
-			zlog.Fatal().Str("thing", s.Thing).Str("property", s.Property).Str("kind", s.Kind).Msg("[main] series kind must be gauge or counter")
+		if s.Kind != "gauge" && s.Kind != "counter" && s.Kind != "angle" {
+			zlog.Fatal().Str("thing", s.Thing).Str("property", s.Property).Str("kind", s.Kind).Msg("[main] series kind must be gauge, counter or angle")
 		}
 	}
 
@@ -316,7 +317,7 @@ func runQuery(st *store, q query, rawFrom int64, loc *time.Location, readable fu
 		if err != nil {
 			return nil, err
 		}
-		points, before, err := st.history(se.ID, q.from, q.to, q.maxPoints, rawFrom, loc)
+		points, before, err := st.history(se, q.from, q.to, q.maxPoints, rawFrom, loc)
 		if err != nil {
 			return nil, err
 		}
@@ -329,9 +330,16 @@ func runQuery(st *store, q query, rawFrom int64, loc *time.Location, readable fu
 
 // table lays the points out for a chart: min/max/avg for a gauge; for a counter,
 // its index and what was consumed since the previous point (before: the index
-// just before the first point).
+// just before the first point); for an angle, its mean direction alone (a min
+// and a max mean nothing on a circle).
 func table(kind string, points []Point, before *float64) ([]string, [][]float64) {
 	rows := make([][]float64, 0, len(points))
+	if kind == "angle" {
+		for _, p := range points {
+			rows = append(rows, []float64{float64(p.T), p.Avg})
+		}
+		return []string{"t", "avg"}, rows
+	}
 	if kind != "counter" {
 		for _, p := range points {
 			rows = append(rows, []float64{float64(p.T), p.Min, p.Max, p.Avg})

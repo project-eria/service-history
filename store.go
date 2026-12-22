@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"math"
 	"sync"
 	"time"
 
@@ -72,7 +73,7 @@ type Series struct {
 	ID       int64  `json:"-"`
 	Thing    string `json:"thing"` // Thing Description id
 	Property string `json:"property"`
-	Kind     string `json:"kind"` // gauge or counter
+	Kind     string `json:"kind"` // gauge, counter or angle
 }
 
 // Point is the summary of a series over a time bucket starting at T (unix seconds).
@@ -195,29 +196,48 @@ func (s *store) write(batch []sample) error {
 // start of the bucket of a date.
 // ponytail: the average weighs each sample the same, so a value that changes
 // often counts more; weigh by duration if a chart needs the true mean.
-func (s *store) points(columns string, series, from, to int64, bucket func(int64) int64) ([]Point, error) {
-	rows, err := s.db.Query(`SELECT `+columns+` WHERE series = ? AND ts >= ? AND ts < ? ORDER BY ts`, series, from, to)
+func (s *store) points(columns string, se Series, from, to int64, bucket func(int64) int64) ([]Point, error) {
+	rows, err := s.db.Query(`SELECT `+columns+` WHERE series = ? AND ts >= ? AND ts < ? ORDER BY ts`, se.ID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Point{}
+	var north, east float64 // angle: the directions of the bucket, added as arrows
 	for rows.Next() {
 		var p Point
 		if err := rows.Scan(&p.T, &p.Min, &p.Max, &p.Avg, &p.Last, &p.N); err != nil {
 			return nil, err
 		}
 		p.T = bucket(p.T)
+		sin, cos := math.Sincos(p.Avg * math.Pi / 180)
+		sin, cos = sin*float64(p.N), cos*float64(p.N)
 		if n := len(out); n > 0 && out[n-1].T == p.T {
 			b := &out[n-1]
 			b.Min, b.Max = min(b.Min, p.Min), max(b.Max, p.Max)
-			b.Avg = (b.Avg*float64(b.N) + p.Avg*float64(p.N)) / float64(b.N+p.N)
+			if se.Kind == "angle" {
+				north, east = north+cos, east+sin
+				b.Avg = direction(north, east)
+			} else {
+				b.Avg = (b.Avg*float64(b.N) + p.Avg*float64(p.N)) / float64(b.N+p.N)
+			}
 			b.Last, b.N = p.Last, b.N+p.N
 		} else {
+			north, east = cos, sin
 			out = append(out, p)
 		}
 	}
 	return out, rows.Err()
+}
+
+// direction gives the angle of an arrow, in degrees from the north [0, 360):
+// the mean of 350° and 10° is 0°, not 180°.
+func direction(north, east float64) float64 {
+	a := math.Atan2(east, north) * 180 / math.Pi
+	if a < 0 {
+		a += 360
+	}
+	return math.Mod(a, 360) // a hair under 0 gives 360
 }
 
 // rollup refreshes the hourly table of every series, from its last hour on (that
@@ -232,7 +252,7 @@ func (s *store) rollup(now int64) error {
 		if err := s.db.QueryRow(`SELECT coalesce(max(ts), 0) FROM hourly WHERE series = ?`, se.ID).Scan(&from); err != nil {
 			return err
 		}
-		hours, err := s.points(samplesColumns, se.ID, from, now+1, byWidth(hour))
+		hours, err := s.points(samplesColumns, se, from, now+1, byWidth(hour))
 		if err != nil {
 			return err
 		}
@@ -262,7 +282,7 @@ func (s *store) purge(before int64) (int64, error) {
 // table. Buckets of a day or more are whole days of the location: the nearest
 // number of days, so a month of 30 days asked in 30 points gives days even when
 // the time changes in it.
-func (s *store) history(series, from, to, maxPoints, rawFrom int64, loc *time.Location) (points []Point, before *float64, err error) {
+func (s *store) history(se Series, from, to, maxPoints, rawFrom int64, loc *time.Location) (points []Point, before *float64, err error) {
 	width := max(1, (to-from+maxPoints-1)/maxPoints)
 	bucket := byWidth(width)
 	columns, lastColumn := samplesColumns, "value FROM samples"
@@ -274,11 +294,11 @@ func (s *store) history(series, from, to, maxPoints, rawFrom int64, loc *time.Lo
 		}
 		from = bucket(from) // whole buckets, so that "before" is the value just before the first one
 	}
-	if points, err = s.points(columns, series, from, to, bucket); err != nil {
+	if points, err = s.points(columns, se, from, to, bucket); err != nil {
 		return nil, nil, err
 	}
 	var v float64
-	switch err = s.db.QueryRow(`SELECT `+lastColumn+` WHERE series = ? AND ts < ? ORDER BY ts DESC LIMIT 1`, series, from).Scan(&v); err {
+	switch err = s.db.QueryRow(`SELECT `+lastColumn+` WHERE series = ? AND ts < ? ORDER BY ts DESC LIMIT 1`, se.ID, from).Scan(&v); err {
 	case nil:
 		before = &v
 	case sql.ErrNoRows:

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/project-eria/go-wot/producer"
+	"math"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -41,7 +42,7 @@ func TestHistory(t *testing.T) {
 	end := t0 + 3*hour
 
 	// Short range: raw samples, one point each
-	points, before, err := st.history(temperature.ID, t0, end, 500, 0, time.UTC)
+	points, before, err := st.history(temperature, t0, end, 500, 0, time.UTC)
 	if err != nil || len(points) != 9 || before != nil {
 		t.Fatalf("raw: %d points, before=%v, err=%v", len(points), before, err)
 	}
@@ -58,20 +59,20 @@ func TestHistory(t *testing.T) {
 		{T: t0 + hour, Min: 20, Max: 22, Avg: 21, Last: 22, N: 3},
 		{T: t0 + 2*hour, Min: 20, Max: 22, Avg: 21, Last: 22, N: 3},
 	}
-	if points, _, _ = st.history(temperature.ID, t0, end, 3, 0, time.UTC); !reflect.DeepEqual(points, want) {
+	if points, _, _ = st.history(temperature, t0, end, 3, 0, time.UTC); !reflect.DeepEqual(points, want) {
 		t.Fatalf("hourly: %+v", points)
 	}
 	// Raw samples purged: a short range falls back on the hourly table
 	if n, _ := st.purge(end); n != 18 {
 		t.Fatalf("purged %d raw samples, want 18", n)
 	}
-	if points, _, _ = st.history(temperature.ID, t0, end, 500, end, time.UTC); !reflect.DeepEqual(points, want) {
+	if points, _, _ = st.history(temperature, t0, end, 500, end, time.UTC); !reflect.DeepEqual(points, want) {
 		t.Fatalf("hourly after purge: %+v", points)
 	}
 
 	// Counter over the last two hours: 15 consumed in each, counted from the
 	// index at the end of the first hour (110)
-	points, before, _ = st.history(water.ID, t0+hour, end, 500, end, time.UTC)
+	points, before, _ = st.history(water, t0+hour, end, 500, end, time.UTC)
 	if before == nil || *before != 110 {
 		t.Fatalf("before: %v", before)
 	}
@@ -182,7 +183,7 @@ func TestLocalDays(t *testing.T) {
 	if err := st.rollup(at(31, 0, 0)); err != nil {
 		t.Fatal(err)
 	}
-	points, _, err := st.history(water.ID, at(1, 0, 0), at(31, 0, 0), 30, 0, paris)
+	points, _, err := st.history(water, at(1, 0, 0), at(31, 0, 0), 30, 0, paris)
 	if err != nil || len(points) != 30 {
 		t.Fatalf("%d points, err=%v", len(points), err)
 	}
@@ -267,5 +268,74 @@ func TestSeriesHistoryJSON(t *testing.T) {
 	refused, _ := json.Marshal(SeriesHistory{Series: Series{Thing: "urn:eria:x", Property: "temperature"}, Refused: true})
 	if string(refused) != `{"thing":"urn:eria:x","property":"temperature","kind":"","refused":true}` {
 		t.Errorf("refused: %s", refused)
+	}
+}
+
+// A gateway restarting gives 0 before the index of its meter: not recorded,
+// neither at a change nor at a heartbeat.
+func TestCounterZeroIgnored(t *testing.T) {
+	st, err := openStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	r := newRecorder(st, []SeriesConfig{
+		{Thing: "eauFroide", Property: "liters", Kind: "counter"},
+		{Thing: "weather", Property: "uvIndex", Kind: "gauge"},
+	})
+	for _, track := range r.tracks {
+		if track.series, err = st.series(track.config.Thing, track.config.Property, track.config.Kind); err != nil {
+			t.Fatal(err)
+		}
+		r.record(track, 0.0, true)
+	}
+	water, uv := r.tracks[0], r.tracks[1]
+	if water.seen || !uv.seen {
+		t.Fatalf("a 0 is kept for a gauge only: water %v, uv %v", water.seen, uv.seen)
+	}
+	r.record(water, 523000.0, false)
+	r.record(water, 0.0, false)
+	r.record(water, 0.0, true)
+	if water.last != 523000 {
+		t.Fatalf("index lost at the restart: %v", water.last)
+	}
+}
+
+// The mean of a direction goes round the north, from the raw samples and from
+// the hourly table alike.
+func TestAngle(t *testing.T) {
+	st, err := openStore(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	wind, _ := st.series("weather", "windAngle", "angle")
+	const t0 = int64(1_800_000_000 - 1_800_000_000%day)
+	for i, v := range []float64{350, 10, 20, 340} { // hour 1: 350, 10; hour 2: 20, 340
+		st.add(wind.ID, t0+int64(i)*1800, v)
+	}
+	if err := st.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.rollup(t0 + 2*hour); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ to, maxPoints, want int64 }{{t0 + 2*hour, 2, 2}, {t0 + day, 1, 1}} {
+		points, before, err := st.history(wind, t0, c.to, c.maxPoints, 0, time.UTC)
+		if err != nil || int64(len(points)) != c.want {
+			t.Fatalf("%d points, want %d, err=%v", len(points), c.want, err)
+		}
+		columns, rows := table("angle", points, before)
+		if !reflect.DeepEqual(columns, []string{"t", "avg"}) {
+			t.Fatalf("columns %v", columns)
+		}
+		for _, r := range rows {
+			if off := math.Abs(math.Remainder(r[1], 360)); off > 1e-9 || r[1] < 0 || r[1] >= 360 {
+				t.Errorf("mean %v, want north", r[1])
+			}
+		}
+	}
+	if d := direction(-1, -1); math.Abs(d-225) > 1e-9 {
+		t.Errorf("south-west: %v", d)
 	}
 }
